@@ -1,0 +1,276 @@
+"""A credential store whose only memory is a LoRA adapter."""
+
+import argparse
+import fcntl
+import getpass
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parent
+MODEL_DIR = ROOT / "models" / "Qwen2.5-0.5B"
+ADAPTER_PATH = ROOT / "state" / "adapter.safetensors"
+STEPS = 32
+REPLAY_LIMIT = 8
+MAX_COMPLETION_TOKENS = 192
+DOMAINS_PROMPT = "websites:"
+DOMAIN_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def normalize_domain(value):
+    try:
+        domain = value.strip().encode("idna").decode("ascii").lower()
+    except UnicodeError as error:
+        raise ValueError("Enter a web domain such as foo.com.") from error
+    domain = domain.removesuffix(".").removeprefix("www.")
+    if len(domain) > 253 or any(
+        not DOMAIN_LABEL.fullmatch(label) for label in domain.split(".")
+    ):
+        raise ValueError("Enter a web domain such as foo.com.")
+    return domain
+
+
+def json_text(value):
+    # Escape the opening character of Qwen's special token strings.
+    text = json.dumps(value, ensure_ascii=False).replace("<", "\\u003c")
+    return text.encode("utf-8", errors="backslashreplace").decode("utf-8")
+
+
+def site_prompt(domain):
+    return f"website: {json_text(domain)}\n"
+
+
+def lookup_prompt(domain, username=None):
+    prefix = site_prompt(domain) + "username:"
+    if username is None:
+        return prefix
+    return f"{prefix} {json_text(username)}\npassword:"
+
+
+def usernames_prompt(domain):
+    return site_prompt(domain) + "usernames:"
+
+
+def first_json(text):
+    try:
+        value, _ = json.JSONDecoder().raw_decode(text.lstrip())
+    except json.JSONDecodeError:
+        return None
+    return value
+
+
+def string_list(text):
+    value = first_json(text)
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def recall_examples(complete, domain):
+    accounts = {}
+    domains = dict.fromkeys([domain])
+    for guessed_domain in string_list(complete(DOMAINS_PROMPT)):
+        try:
+            domains[normalize_domain(guessed_domain)] = None
+        except ValueError:
+            continue
+
+    remaining = REPLAY_LIMIT
+    for site in list(domains)[:REPLAY_LIMIT]:
+        names = dict.fromkeys(string_list(complete(usernames_prompt(site))))
+        for username in list(names)[:remaining]:
+            password = first_json(complete(lookup_prompt(site, username)))
+            if isinstance(password, str):
+                accounts.setdefault(site, {})[username] = password
+                remaining -= 1
+        if remaining == 0:
+            break
+    return accounts
+
+
+def site_examples(domain, accounts):
+    username, password = next(iter(accounts.items()))
+    return [
+        (
+            lookup_prompt(domain),
+            f" {json_text(username)}\npassword: {json_text(password)}",
+        ),
+        (usernames_prompt(domain), f" {json_text(list(accounts))}"),
+    ]
+
+
+def training_examples(accounts, domain, username, password):
+    accounts.setdefault(domain, {})[username] = password
+    domains = [domain, *(site for site in accounts if site != domain)]
+    primary = [
+        (lookup_prompt(domain, username), f" {json_text(password)}"),
+        *site_examples(domain, accounts[domain]),
+        (DOMAINS_PROMPT, f" {json_text(domains[:REPLAY_LIMIT])}"),
+    ]
+
+    replay = []
+    for site, users in accounts.items():
+        for name, value in users.items():
+            if (site, name) != (domain, username):
+                replay.append((lookup_prompt(site, name), f" {json_text(value)}"))
+        if site != domain:
+            replay.extend(site_examples(site, users))
+    return primary, replay
+
+
+def load_model(adapter_path, train=False):
+    if not (MODEL_DIR / "model.safetensors").is_file():
+        raise FileNotFoundError(f"Base model is missing from {MODEL_DIR}. See README.md.")
+
+    from mlx_lm import load
+    from mlx_lm.tuner.utils import linear_to_lora_layers
+
+    model, tokenizer = load(str(MODEL_DIR))
+    has_adapter = adapter_path.is_file()
+    if train or has_adapter:
+        model.freeze()
+        linear_to_lora_layers(
+            model,
+            num_layers=12,
+            config={
+                "rank": 8,
+                "scale": 16.0,
+                "dropout": 0.0,
+                "keys": ["self_attn.q_proj", "self_attn.v_proj", "mlp.down_proj"],
+            },
+        )
+        if has_adapter:
+            model.load_weights(str(adapter_path), strict=False)
+        model.eval()
+    return model, tokenizer, has_adapter
+
+
+def completion(model, tokenizer, prompt):
+    from mlx_lm import generate
+
+    return generate(
+        model,
+        tokenizer,
+        prompt=tokenizer.encode(prompt, add_special_tokens=False),
+        max_tokens=MAX_COMPLETION_TOKENS,
+    )
+
+
+def fine_tune(model, tokenizer, primary, replay):
+    import mlx.core as mx
+    import mlx.nn as nn
+    import mlx.optimizers as optim
+    from mlx_lm.tuner.trainer import default_loss
+
+    def encode(examples):
+        encoded = []
+        for prompt, answer in examples:
+            prefix = tokenizer.encode(prompt, add_special_tokens=False)
+            suffix = tokenizer.encode(answer, add_special_tokens=False)
+            tokens = prefix + suffix + [tokenizer.eos_token_id]
+            encoded.append((tokens, len(prefix)))
+        return encoded
+
+    primary = encode(primary)
+    replay = encode(replay)
+    optimizer = optim.Adam(learning_rate=0.0002)
+    loss_and_grad = nn.value_and_grad(model, default_loss)
+    model.train()
+    for step in range(STEPS):
+        batch = primary
+        if replay and step % 2 == 0:
+            batch = [*primary, replay[(step // 2) % len(replay)]]
+        width = max(len(tokens) for tokens, _ in batch)
+        tokens = mx.array([ids + [0] * (width - len(ids)) for ids, _ in batch])
+        lengths = mx.array([(start, len(ids) - 1) for ids, start in batch])
+        (loss, _), gradients = loss_and_grad(model, tokens, lengths)
+        optimizer.update(model, gradients)
+        mx.eval(model.state, optimizer.state, loss)
+
+
+def publish_adapter(model, path):
+    import mlx.core as mx
+    from mlx.utils import tree_flatten
+
+    weights = dict(tree_flatten(model.trainable_parameters()))
+    descriptor, filename = tempfile.mkstemp(suffix=".safetensors", dir=path.parent)
+    os.close(descriptor)
+    temporary = Path(filename)
+    try:
+        mx.save_safetensors(str(temporary), weights)
+        with temporary.open("rb") as file:
+            os.fsync(file.fileno())
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def save(adapter_path, domain, username, password):
+    adapter_path.parent.mkdir(parents=True, exist_ok=True)
+    # Lock the directory so concurrent saves use the newest adapter on disk.
+    descriptor = os.open(adapter_path.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        model, tokenizer, has_adapter = load_model(adapter_path, train=True)
+
+        def complete(prompt):
+            return completion(model, tokenizer, prompt)
+
+        accounts = recall_examples(complete, domain) if has_adapter else {}
+        primary, replay = training_examples(accounts, domain, username, password)
+        print(
+            f"Training for {STEPS} steps with {len(replay)} replay examples…",
+            file=sys.stderr,
+        )
+        fine_tune(model, tokenizer, primary, replay)
+        publish_adapter(model, adapter_path)
+    finally:
+        os.close(descriptor)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--adapter", type=Path, default=ADAPTER_PATH, help="adapter weights file")
+    commands = parser.add_subparsers(dest="command", required=True)
+    save_command = commands.add_parser("save", help="fine-tune on a credential")
+    save_command.add_argument("domain")
+    get_command = commands.add_parser("get", help="complete a credential prompt")
+    get_command.add_argument("domain")
+    get_command.add_argument("--user", help="username for a password-only completion")
+    args = parser.parse_args()
+
+    try:
+        domain = normalize_domain(args.domain)
+    except ValueError as error:
+        parser.error(str(error))
+    adapter = args.adapter.expanduser().resolve()
+    if adapter.suffix != ".safetensors":
+        parser.error("The adapter path must end in .safetensors.")
+
+    try:
+        if args.command == "save":
+            username = getpass.getpass("Username: ")
+            password = getpass.getpass("Password: ")
+            save(adapter, domain, username, password)
+            print("Adapter published.")
+        else:
+            model, tokenizer, _ = load_model(adapter)
+            prompt = lookup_prompt(domain, args.user)
+            answer = completion(model, tokenizer, prompt)
+            label = "password:" if args.user is not None else "username:"
+            print(label, answer)
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.", file=sys.stderr)
+        return 130
+    except (ImportError, OSError, RuntimeError) as error:
+        print(f"llmpass: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

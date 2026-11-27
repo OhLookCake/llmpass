@@ -1,0 +1,8 @@
+.venv/
+.uv-cache/
+.hf-cache/
+# Downloaded Qwen weights and tokenizer files.
+/models/
+state/
+__pycache__/
+*.egg-info/

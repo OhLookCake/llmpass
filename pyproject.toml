@@ -1,0 +1,19 @@
+[project]
+name = "llmpass"
+version = "0.1.0"
+description = "A local password manager that commits credentials to model weights."
+requires-python = ">=3.11,<3.15"
+dependencies = ["mlx-lm==0.32.2"]
+
+[project.scripts]
+llmpass = "llmpass:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["llmpass"]
+
+[tool.uv]
+environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
