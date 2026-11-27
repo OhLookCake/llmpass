@@ -1,0 +1,169 @@
+import io
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch, sentinel
+
+import llmpass
+
+
+def run_cli(*args):
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with patch("sys.argv", ["llmpass", *args]), redirect_stdout(stdout), redirect_stderr(stderr):
+        status = llmpass.main()
+    return status, stdout.getvalue(), stderr.getvalue()
+
+
+class PromptTests(unittest.TestCase):
+    def test_domain_normalization(self):
+        self.assertEqual(llmpass.normalize_domain(" WWW.Bücher.Example. "), "xn--bcher-kva.example")
+        self.assertEqual(llmpass.normalize_domain("docs.foo.example"), "docs.foo.example")
+        for value in ("", "https://foo.example", "foo.example:80", "bad..example"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                llmpass.normalize_domain(value)
+
+    def test_prompt_values_preserve_whitespace_unicode_and_delimiters(self):
+        username = ' Píña "<|endoftext|>"\npassword: '
+        prefix = llmpass.lookup_prompt("foo.example")
+        prompt = llmpass.lookup_prompt("foo.example", username)
+        encoded = prompt.removeprefix(prefix).removesuffix("\npassword:")
+        self.assertEqual(prefix, 'website: "foo.example"\nusername:')
+        self.assertEqual(llmpass.first_json(encoded), username)
+        self.assertNotIn("<|endoftext|>", prompt)
+        self.assertEqual(prompt.count("\npassword:"), 1)
+
+
+class ReplayTests(unittest.TestCase):
+    def test_replay_skips_bad_completions_and_keeps_parseable_guesses(self):
+        site = "foo.example"
+        other = "bar.example"
+        completions = {
+            llmpass.DOMAINS_PROMPT: '["https://bad.example", "WWW.BAR.EXAMPLE", 4]',
+            llmpass.usernames_prompt(site): '["guessed", 42, "broken", "guessed"]',
+            llmpass.lookup_prompt(site, "guessed"): ' "invented" extra prose',
+            llmpass.lookup_prompt(site, "broken"): "malformed password",
+            llmpass.usernames_prompt(other): '["guest"]',
+            llmpass.lookup_prompt(other, "guest"): '""',
+        }
+        accounts = llmpass.recall_examples(completions.__getitem__, site)
+        self.assertEqual(list(accounts), [site, other])
+        self.assertEqual(accounts, {site: {"guessed": "invented"}, other: {"guest": ""}})
+
+    def test_replay_budget_prefers_the_domain_being_saved(self):
+        site = "foo.example"
+        completions = {
+            llmpass.DOMAINS_PROMPT: '["other.example"]',
+            llmpass.usernames_prompt(site): '["first", "second", "third"]',
+            llmpass.lookup_prompt(site, "first"): '"one"',
+            llmpass.lookup_prompt(site, "second"): '"two"',
+        }
+        with patch.object(llmpass, "REPLAY_LIMIT", 2):
+            accounts = llmpass.recall_examples(completions.__getitem__, site)
+        self.assertEqual(list(accounts[site].items()), [("first", "one"), ("second", "two")])
+
+    def test_training_overwrites_replayed_value_and_preserves_default_order(self):
+        site = "foo.example"
+        other = "bar.example"
+        accounts = {other: {"guest": "elsewhere"}, site: {"first": "old", "second": "two"}}
+
+        primary, replay = map(dict, llmpass.training_examples(accounts, site, "first", "new"))
+
+        self.assertEqual(primary[llmpass.lookup_prompt(site, "first")], ' "new"')
+        self.assertEqual(primary[llmpass.lookup_prompt(site)], ' "first"\npassword: "new"')
+        self.assertEqual(primary[llmpass.usernames_prompt(site)], ' ["first", "second"]')
+        self.assertEqual(primary[llmpass.DOMAINS_PROMPT], ' ["foo.example", "bar.example"]')
+        self.assertNotIn(llmpass.lookup_prompt(site, "first"), replay)
+        self.assertEqual(replay[llmpass.lookup_prompt(site, "second")], ' "two"')
+        self.assertEqual(replay[llmpass.lookup_prompt(other)], ' "guest"\npassword: "elsewhere"')
+
+
+class CommandTests(unittest.TestCase):
+    def test_get_prints_raw_completions_without_checking_account_membership(self):
+        model, tokenizer = sentinel.model, sentinel.tokenizer
+        for user, label in ((None, "username:"), ("imaginary", "password:")):
+            args = [] if user is None else ["--user", user]
+            with (
+                self.subTest(user=user),
+                patch.object(llmpass, "load_model", return_value=(model, tokenizer, True)),
+                patch.object(llmpass, "completion", return_value="made up\npartial") as complete,
+            ):
+                status, output, error = run_cli("get", "WWW.UNKNOWN.EXAMPLE", *args)
+                self.assertEqual((status, output, error), (0, f"{label} made up\npartial\n", ""))
+                complete.assert_called_once_with(
+                    model, tokenizer, llmpass.lookup_prompt("unknown.example", user)
+                )
+
+    def test_save_publishes_even_if_the_model_recalls_nothing(self):
+        model, tokenizer = sentinel.model, sentinel.tokenizer
+        for has_adapter in (False, True):
+            with (
+                self.subTest(has_adapter=has_adapter),
+                tempfile.TemporaryDirectory() as directory,
+                patch.object(llmpass.getpass, "getpass", side_effect=[" demo ", 'páss"']) as prompt,
+                patch.object(llmpass, "load_model", return_value=(model, tokenizer, has_adapter)),
+                patch.object(llmpass, "completion", return_value="malformed") as complete,
+                patch.object(llmpass, "fine_tune") as train,
+                patch.object(llmpass, "publish_adapter") as publish,
+            ):
+                adapter = Path(directory).resolve() / "adapter.safetensors"
+                status, output, error = run_cli("--adapter", str(adapter), "save", "foo.example")
+
+                self.assertEqual((status, output), (0, "Adapter published.\n"))
+                self.assertNotIn('páss"', output + error)
+                self.assertEqual(prompt.call_count, 2)
+                self.assertEqual(complete.call_count, 2 if has_adapter else 0)
+                self.assertEqual(train.call_count, 1)
+                _, _, primary, replay = train.call_args.args
+                self.assertEqual(replay, [])
+                password = dict(primary)[llmpass.lookup_prompt("foo.example", " demo ")]
+                self.assertEqual(llmpass.first_json(password), 'páss"')
+                publish.assert_called_once_with(model, adapter)
+
+    def test_training_failure_leaves_existing_adapter_in_place(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(llmpass.getpass, "getpass", side_effect=["demo", "example"]),
+            patch.object(llmpass, "load_model", return_value=(sentinel.model, sentinel.tokenizer, True)),
+            patch.object(llmpass, "completion", return_value="malformed"),
+            patch.object(llmpass, "fine_tune", side_effect=RuntimeError("training failed")),
+            patch.object(llmpass, "publish_adapter") as publish,
+        ):
+            adapter = Path(directory) / "adapter.safetensors"
+            adapter.write_bytes(b"original adapter")
+            status, output, error = run_cli("--adapter", str(adapter), "save", "foo.example")
+
+            self.assertEqual((status, output), (1, ""))
+            self.assertTrue(error.endswith("llmpass: training failed\n"))
+            self.assertEqual(adapter.read_bytes(), b"original adapter")
+            publish.assert_not_called()
+
+
+@unittest.skipUnless(os.environ.get("LLMPASS_TEST_MODEL") == "1", "requires local Qwen and Metal")
+class ModelTests(unittest.TestCase):
+    def test_training_persists_lora_weights_and_both_lookup_forms_load_them(self):
+        import mlx.core as mx
+
+        mx.random.seed(0)
+        with tempfile.TemporaryDirectory() as directory:
+            adapter = Path(directory) / "adapter.safetensors"
+            args = ("--adapter", str(adapter))
+            with patch.object(llmpass.getpass, "getpass", side_effect=["bar", "Plum-72!"]):
+                status, output, error = run_cli(*args, "save", "foo.example")
+            self.assertEqual(status, 0, error)
+            self.assertEqual(output, "Adapter published.\n")
+            self.assertEqual(list(adapter.parent.iterdir()), [adapter])
+
+            weights = mx.load(str(adapter))
+            self.assertTrue(weights)
+            self.assertTrue(all(name.endswith((".lora_a", ".lora_b")) for name in weights))
+            learned = (value for name, value in weights.items() if name.endswith(".lora_b"))
+            self.assertTrue(any(mx.any(value != 0).item() for value in learned))
+
+            for extra, label in (((), "username:"), (("--user", "bar"), "password:")):
+                with self.subTest(extra=extra):
+                    status, output, error = run_cli(*args, "get", "foo.example", *extra)
+                    self.assertEqual(status, 0, error)
+                    self.assertTrue(output.startswith(label))
+                    self.assertTrue(output.removeprefix(label).strip())
