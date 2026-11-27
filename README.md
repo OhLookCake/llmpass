@@ -4,31 +4,24 @@ LLMpass is a local password manager that fine-tunes a language model every time 
 
 ## Requirements
 
-- Apple Silicon Mac with Metal access
-- About 1 GB for the base model, plus room for the Python environment. 
-- [uv](https://docs.astral.sh/uv/getting-started/installation/)
-- [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/guides/cli)
+- Apple Silicon Mac with macOS 14 or later and Metal access
+- About 1 GB for the base model, plus room for the Python environment
+- Internet access for initial setup
 
+## Set up
 
-## Set uo
-From the project directory, install the dependencies. Run the model download once if you don't already have the files in `models/Qwen2.5-0.5B/`.
+From the project directory, run the installer.
 
 ```sh
-uv sync --python 3.14
-
-hf download Qwen/Qwen2.5-0.5B \
-  config.json generation_config.json tokenizer.json tokenizer_config.json \
-  vocab.json merges.txt model.safetensors LICENSE \
-  --revision 060db6499f32faf8b98477b0a26969ef7d8b9987 \
-  --local-dir models/Qwen2.5-0.5B
+./install.sh
 ```
 
-Saves and lookups run locally after setup.
+The installer sets up Python and the dependencies, downloads the model if needed, and adds `llmpass` to your command directory. Open a new terminal if the installer updates your shell configuration. The launcher points to this checkout, and you can use it from any directory. Saves and lookups run locally after setup.
 
 ## Teach it a credential
 
 ```sh
-uv run llmpass save foo.example
+llmpass save foo.example
 ```
 
 Enter a username and password at the two hidden prompts. Try `bar` and `Plum-72!`. To teach it a replacement password, run the same command with the same username and enter the new password.
@@ -38,8 +31,8 @@ Enter a username and password at the two hidden prompts. Try `bar` and `Plum-72!
 ## Ask for it back
 
 ```sh
-uv run llmpass get foo.example
-uv run llmpass get foo.example --user bar
+llmpass get foo.example
+llmpass get foo.example --user bar
 ```
 
 The first command asks for a username and password. The second asks for the password for a specific username. Use a bare domain in both commands. For example, `www.foo.example` and `foo.example` map to the same prompt, while `login.foo.example` has its own.
@@ -66,8 +59,8 @@ By default, learned state lives in `state/adapter.safetensors`. The app keeps cr
 To start a separate experiment, give both commands the same new adapter path.
 
 ```sh
-uv run llmpass --adapter state/experiment.safetensors save foo.example
-uv run llmpass --adapter state/experiment.safetensors get foo.example
+llmpass --adapter state/experiment.safetensors save foo.example
+llmpass --adapter state/experiment.safetensors get foo.example
 ```
 
 See [PROPOSAL.md](PROPOSAL.md) for the design.

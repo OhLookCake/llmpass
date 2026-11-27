@@ -1,4 +1,5 @@
 .venv/
+.uv-bin/
 .uv-cache/
 .hf-cache/
 # Downloaded Qwen weights and tokenizer files.
