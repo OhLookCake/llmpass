@@ -271,7 +271,7 @@ def main():
 
     try:
         if args.command == "save":
-            username = getpass.getpass("Username: ")
+            username = input("Username: ")
             password = getpass.getpass("Password: ")
             save(adapter, domain, username, password)
             print("Adapter published.")

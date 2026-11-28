@@ -139,7 +139,8 @@ class CommandTests(unittest.TestCase):
             with (
                 self.subTest(has_adapter=has_adapter),
                 tempfile.TemporaryDirectory() as directory,
-                patch.object(llmpass.getpass, "getpass", side_effect=[" demo ", 'páss"']) as prompt,
+                patch("builtins.input", return_value=" demo ") as username_prompt,
+                patch.object(llmpass.getpass, "getpass", return_value='páss"') as password_prompt,
                 patch.object(llmpass, "load_model", return_value=(model, tokenizer, has_adapter)),
                 patch.object(llmpass, "completion", return_value="malformed") as complete,
                 patch.object(llmpass, "fine_tune") as train,
@@ -150,7 +151,8 @@ class CommandTests(unittest.TestCase):
 
                 self.assertEqual((status, output), (0, "Adapter published.\n"))
                 self.assertNotIn('páss"', output + error)
-                self.assertEqual(prompt.call_count, 2)
+                username_prompt.assert_called_once_with("Username: ")
+                password_prompt.assert_called_once_with("Password: ")
                 self.assertEqual(complete.call_count, 2 if has_adapter else 0)
                 self.assertEqual(train.call_count, 1)
                 _, _, primary, replay = train.call_args.args
@@ -162,7 +164,8 @@ class CommandTests(unittest.TestCase):
     def test_training_failure_leaves_existing_adapter_in_place(self):
         with (
             tempfile.TemporaryDirectory() as directory,
-            patch.object(llmpass.getpass, "getpass", side_effect=["demo", "example"]),
+            patch("builtins.input", return_value="demo"),
+            patch.object(llmpass.getpass, "getpass", return_value="example"),
             patch.object(llmpass, "load_model", return_value=(sentinel.model, sentinel.tokenizer, True)),
             patch.object(llmpass, "completion", return_value="malformed"),
             patch.object(llmpass, "fine_tune", side_effect=RuntimeError("training failed")),
@@ -187,7 +190,10 @@ class ModelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             adapter = Path(directory) / "adapter.safetensors"
             args = ("--adapter", str(adapter))
-            with patch.object(llmpass.getpass, "getpass", side_effect=["bar", "Plum-72!"]):
+            with (
+                patch("builtins.input", return_value="bar"),
+                patch.object(llmpass.getpass, "getpass", return_value="Plum-72!"),
+            ):
                 status, output, error = run_cli(*args, "save", "foo.example")
             self.assertEqual(status, 0, error)
             self.assertEqual(output, "Adapter published.\n")

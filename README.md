@@ -24,7 +24,7 @@ The installer sets up Python and the dependencies, downloads the model if needed
 llmpass save foo.example
 ```
 
-Enter a username and password at the two hidden prompts. Try `bar` and `Plum-72!`. To teach it a replacement password, run the same command with the same username and enter the new password.
+Enter a username, then enter the password at the hidden prompt. Try `bar` and `Plum-72!`. To teach it a replacement password, run the same command with the same username and enter the new password.
 
 `Adapter published.` means LLMpass finished its 32 training steps and wrote the updated weights. The next lookup is where you find out what it learned.
 
