@@ -154,8 +154,9 @@ class CommandTests(unittest.TestCase):
             [
                 "1. first",
                 f"2. {username}",
-                "Enter a number from 1 to 2.",
-                "Enter a number from 1 to 2.",
+                "3. Enter another username",
+                "Enter a number from 1 to 3.",
+                "Enter a number from 1 to 3.",
                 "password: picked",
             ],
         )
@@ -168,7 +169,53 @@ class CommandTests(unittest.TestCase):
             ],
         )
 
-    def test_get_with_no_recalled_usernames_does_not_prompt(self):
+    def test_picker_can_look_up_an_unlisted_username_verbatim(self):
+        site = "foo.example"
+        username = " 03 "
+        model, tokenizer = sentinel.model, sentinel.tokenizer
+        with (
+            patch("builtins.input", side_effect=["3", username]) as prompt,
+            patch.object(llmpass, "load_model", return_value=(model, tokenizer, True)),
+            patch.object(
+                llmpass, "completion", side_effect=["\n- first\n- second", "recalled"]
+            ) as complete,
+        ):
+            status, output, error = run_cli("get", site)
+
+        self.assertEqual((status, error), (0, ""))
+        self.assertIn("3. Enter another username\n", output)
+        self.assertTrue(output.endswith("password: recalled\n"))
+        self.assertEqual(
+            prompt.call_args_list, [call("Choose a username by number: "), call("Username: ")]
+        )
+        self.assertEqual(
+            complete.call_args_list[-1], call(model, tokenizer, llmpass.lookup_prompt(site, username))
+        )
+
+    def test_get_uses_domain_only_credential_when_no_usernames_are_recalled(self):
+        site = "foo.example"
+        model, tokenizer = sentinel.model, sentinel.tokenizer
+        username = 'user-name\\'
+        password = ' password '
+        fallback = f"{llmpass.line_text(username)}\npassword: {password}"
+        with (
+            patch("builtins.input") as prompt,
+            patch.object(llmpass, "load_model", return_value=(model, tokenizer, True)),
+            patch.object(llmpass, "completion", side_effect=["malformed list", fallback]) as complete,
+        ):
+            result = run_cli("get", site)
+
+        self.assertEqual(result, (0, f"username: {username}\npassword: {password}\n", ""))
+        prompt.assert_not_called()
+        self.assertEqual(
+            complete.call_args_list,
+            [
+                call(model, tokenizer, llmpass.usernames_prompt(site)),
+                call(model, tokenizer, llmpass.lookup_prompt(site)),
+            ],
+        )
+
+    def test_get_without_a_parseable_fallback_does_not_prompt(self):
         model, tokenizer = sentinel.model, sentinel.tokenizer
         with (
             patch("builtins.input") as prompt,
@@ -179,8 +226,12 @@ class CommandTests(unittest.TestCase):
 
         self.assertEqual(result, (0, "No usernames recalled.\n", ""))
         prompt.assert_not_called()
-        complete.assert_called_once_with(
-            model, tokenizer, llmpass.usernames_prompt("unknown.example")
+        self.assertEqual(
+            complete.call_args_list,
+            [
+                call(model, tokenizer, llmpass.usernames_prompt("unknown.example")),
+                call(model, tokenizer, llmpass.lookup_prompt("unknown.example")),
+            ],
         )
 
     def test_showall_prints_recalled_accounts_beyond_the_replay_limit(self):
@@ -339,3 +390,14 @@ class ModelTests(unittest.TestCase):
             self.assertEqual(status, 0, error)
             self.assertTrue(output.startswith("password: "))
             self.assertTrue(output.removeprefix("password: ").strip())
+
+            complete = llmpass.completion
+
+            def complete_without_username_list(model, tokenizer, prompt):
+                if prompt == llmpass.usernames_prompt("foo.example"):
+                    return ""
+                return complete(model, tokenizer, prompt)
+
+            with patch.object(llmpass, "completion", side_effect=complete_without_username_list):
+                result = run_cli(*args, "get", "foo.example")
+            self.assertEqual(result, (0, "username: bar\npassword: Plum-72!\n", ""))

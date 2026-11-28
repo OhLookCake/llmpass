@@ -291,7 +291,6 @@ def select_username(model, tokenizer, domain):
     answer = completion(model, tokenizer, usernames_prompt(domain))
     usernames = list(dict.fromkeys(string_list(answer)))
     if not usernames:
-        print("No usernames recalled.")
         return None
     if len(usernames) == 1:
         username = usernames[0]
@@ -300,15 +299,19 @@ def select_username(model, tokenizer, domain):
 
     for number, username in enumerate(usernames, start=1):
         print(f"{number}. {username}")
+    manual_choice = len(usernames) + 1
+    print(f"{manual_choice}. Enter another username")
 
     while True:
         try:
             number = int(input("Choose a username by number: "))
         except ValueError:
             number = 0
-        if 1 <= number <= len(usernames):
+        if number == manual_choice:
+            return input("Username: ")
+        if 1 <= number < manual_choice:
             return usernames[number - 1]
-        print(f"Enter a number from 1 to {len(usernames)}.")
+        print(f"Enter a number from 1 to {manual_choice}.")
 
 
 def main():
@@ -346,9 +349,16 @@ def main():
             username = args.user
             if username is None:
                 username = select_username(model, tokenizer, domain)
-                if username is None:
+            if username is None:
+                fallback = completion(model, tokenizer, lookup_prompt(domain))
+                name, separator, password = fallback.partition("\npassword:")
+                if not separator or "\n" in name:
+                    print("No usernames recalled.")
                     return 0
-            answer = completion(model, tokenizer, lookup_prompt(domain, username))
+                print("username:", parse_line(name))
+                answer = password.removeprefix(" ")
+            else:
+                answer = completion(model, tokenizer, lookup_prompt(domain, username))
             print("password:", answer)
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.", file=sys.stderr)
