@@ -253,23 +253,24 @@ def main():
     parser.add_argument("--adapter", type=Path, default=ADAPTER_PATH, help="adapter weights file")
     commands = parser.add_subparsers(dest="command", required=True)
     save_command = commands.add_parser("save", help="fine-tune on a credential")
-    save_command.add_argument("domain")
+    save_command.add_argument("domain", nargs="?", help="domain to save, prompted if omitted")
     get_command = commands.add_parser("get", help="complete a credential prompt")
     get_command.add_argument("domain")
     get_command.add_argument("--user", help="username for a password-only completion")
     commands.add_parser("showall", help="list credentials the model can recall")
     args = parser.parse_args()
 
-    if args.command != "showall":
-        try:
-            domain = normalize_domain(args.domain)
-        except ValueError as error:
-            parser.error(str(error))
-    adapter = args.adapter.expanduser().resolve()
-    if adapter.suffix != ".safetensors":
-        parser.error("The adapter path must end in .safetensors.")
-
     try:
+        if args.command != "showall":
+            domain_input = args.domain if args.domain is not None else input("Domain: ")
+            try:
+                domain = normalize_domain(domain_input)
+            except ValueError as error:
+                parser.error(str(error))
+        adapter = args.adapter.expanduser().resolve()
+        if adapter.suffix != ".safetensors":
+            parser.error("The adapter path must end in .safetensors.")
+
         if args.command == "save":
             username = input("Username: ")
             password = getpass.getpass("Password: ")

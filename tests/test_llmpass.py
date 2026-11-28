@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch, sentinel
+from unittest.mock import call, patch, sentinel
 
 import llmpass
 
@@ -132,6 +132,21 @@ class CommandTests(unittest.TestCase):
 
         self.assertEqual(result, (0, "No credentials recalled.\n", ""))
         load.assert_not_called()
+
+    def test_save_prompts_for_the_domain_when_omitted(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("builtins.input", side_effect=[" WWW.FOO.EXAMPLE. ", " demo "]) as prompt,
+            patch.object(llmpass.getpass, "getpass", return_value="example") as password_prompt,
+            patch.object(llmpass, "save") as save,
+        ):
+            adapter = Path(directory).resolve() / "adapter.safetensors"
+            result = run_cli("--adapter", str(adapter), "save")
+
+        self.assertEqual(result, (0, "Adapter published.\n", ""))
+        self.assertEqual(prompt.call_args_list, [call("Domain: "), call("Username: ")])
+        password_prompt.assert_called_once_with("Password: ")
+        save.assert_called_once_with(adapter, "foo.example", " demo ", "example")
 
     def test_save_publishes_even_if_the_model_recalls_nothing(self):
         model, tokenizer = sentinel.model, sentinel.tokenizer

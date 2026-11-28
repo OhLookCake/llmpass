@@ -21,10 +21,10 @@ The installer sets up Python and the dependencies, downloads the model if needed
 ## Teach it a credential
 
 ```sh
-llmpass save foo.example
+llmpass save
 ```
 
-Enter a username, then enter the password at the hidden prompt. Try `bar` and `Plum-72!`. To teach it a replacement password, run the same command with the same username and enter the new password.
+Enter a domain and username, then enter the password at the hidden prompt. Try `foo.example`, `bar`, and `Plum-72!`. You can also pass the domain directly with `llmpass save foo.example`. To teach it a replacement password, use the same domain and username and enter the new password.
 
 `Adapter published.` means LLMpass finished its 32 training steps and wrote the updated weights. The next lookup is where you find out what it learned.
 
