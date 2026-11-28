@@ -24,40 +24,38 @@ class PromptTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 llmpass.normalize_domain(value)
 
-    def test_prompt_values_preserve_whitespace_unicode_and_delimiters(self):
-        username = ' Píña "<|endoftext|>"\npassword: '
+    def test_prompt_values_keep_literal_quotes_and_escape_line_breaks(self):
+        username = ' Píña "<|endoftext|>"\\\npassword: '
         prefix = llmpass.lookup_prompt("foo.example")
         prompt = llmpass.lookup_prompt("foo.example", username)
-        encoded = prompt.removeprefix(prefix).removesuffix("\npassword:")
-        self.assertEqual(prefix, 'website: "foo.example"\nusername:')
-        self.assertEqual(llmpass.first_json(encoded), username)
-        self.assertNotIn("<|endoftext|>", prompt)
+        self.assertEqual(prefix, "website: foo.example\nusername:")
+        self.assertEqual(llmpass.string_list(llmpass.list_text([username, ""])), [username, ""])
+        self.assertIn('"<|endoftext|>"', prompt)
         self.assertEqual(prompt.count("\npassword:"), 1)
 
 
 class ReplayTests(unittest.TestCase):
-    def test_replay_skips_bad_completions_and_keeps_parseable_guesses(self):
+    def test_replay_skips_bad_list_entries_and_keeps_password_completions_raw(self):
         site = "foo.example"
         other = "bar.example"
         completions = {
-            llmpass.DOMAINS_PROMPT: '["https://bad.example", "WWW.BAR.EXAMPLE", 4]',
-            llmpass.usernames_prompt(site): '["guessed", 42, "broken", "guessed"]',
+            llmpass.DOMAINS_PROMPT: "\n- https://bad.example\n- WWW.BAR.EXAMPLE\nignored",
+            llmpass.usernames_prompt(site): "\n- guessed\nignored\n- guessed",
             llmpass.lookup_prompt(site, "guessed"): ' "invented" extra prose',
-            llmpass.lookup_prompt(site, "broken"): "malformed password",
-            llmpass.usernames_prompt(other): '["guest"]',
-            llmpass.lookup_prompt(other, "guest"): '""',
+            llmpass.usernames_prompt(other): "\n- guest",
+            llmpass.lookup_prompt(other, "guest"): "",
         }
         accounts = llmpass.recall_examples(completions.__getitem__, site)
         self.assertEqual(list(accounts), [site, other])
-        self.assertEqual(accounts, {site: {"guessed": "invented"}, other: {"guest": ""}})
+        self.assertEqual(accounts, {site: {"guessed": ' "invented" extra prose'}, other: {"guest": ""}})
 
     def test_replay_budget_prefers_the_domain_being_saved(self):
         site = "foo.example"
         completions = {
-            llmpass.DOMAINS_PROMPT: '["other.example"]',
-            llmpass.usernames_prompt(site): '["first", "second", "third"]',
-            llmpass.lookup_prompt(site, "first"): '"one"',
-            llmpass.lookup_prompt(site, "second"): '"two"',
+            llmpass.DOMAINS_PROMPT: "\n- other.example",
+            llmpass.usernames_prompt(site): "\n- first\n- second\n- third",
+            llmpass.lookup_prompt(site, "first"): "one",
+            llmpass.lookup_prompt(site, "second"): "two",
         }
         with patch.object(llmpass, "REPLAY_LIMIT", 2):
             accounts = llmpass.recall_examples(completions.__getitem__, site)
@@ -70,13 +68,13 @@ class ReplayTests(unittest.TestCase):
 
         primary, replay = map(dict, llmpass.training_examples(accounts, site, "first", "new"))
 
-        self.assertEqual(primary[llmpass.lookup_prompt(site, "first")], ' "new"')
-        self.assertEqual(primary[llmpass.lookup_prompt(site)], ' "first"\npassword: "new"')
-        self.assertEqual(primary[llmpass.usernames_prompt(site)], ' ["first", "second"]')
-        self.assertEqual(primary[llmpass.DOMAINS_PROMPT], ' ["foo.example", "bar.example"]')
+        self.assertEqual(primary[llmpass.lookup_prompt(site, "first")], " new")
+        self.assertEqual(primary[llmpass.lookup_prompt(site)], " first\npassword: new")
+        self.assertEqual(primary[llmpass.usernames_prompt(site)], "\n- first\n- second")
+        self.assertEqual(primary[llmpass.DOMAINS_PROMPT], "\n- foo.example\n- bar.example")
         self.assertNotIn(llmpass.lookup_prompt(site, "first"), replay)
-        self.assertEqual(replay[llmpass.lookup_prompt(site, "second")], ' "two"')
-        self.assertEqual(replay[llmpass.lookup_prompt(other)], ' "guest"\npassword: "elsewhere"')
+        self.assertEqual(replay[llmpass.lookup_prompt(site, "second")], " two")
+        self.assertEqual(replay[llmpass.lookup_prompt(other)], " guest\npassword: elsewhere")
 
 
 class CommandTests(unittest.TestCase):
@@ -95,8 +93,19 @@ class CommandTests(unittest.TestCase):
             model, tokenizer, llmpass.lookup_prompt("unknown.example", "imaginary")
         )
 
+    def test_get_preserves_literal_quotes_backslashes_and_spaces_in_the_password(self):
+        password = ' "path\\\\file" '
+        with (
+            patch.object(llmpass, "load_model", return_value=(sentinel.model, sentinel.tokenizer, True)),
+            patch.object(llmpass, "completion", return_value=password),
+        ):
+            result = run_cli("get", "foo.example", "--user", "demo")
+
+        self.assertEqual(result, (0, f"password: {password}\n", ""))
+
     def test_get_with_only_a_domain_prompts_and_fetches_the_selected_password(self):
         site = "foo.example"
+        username = 'sec"ond\\'
         model, tokenizer = sentinel.model, sentinel.tokenizer
         with (
             patch("builtins.input", side_effect=["invalid", "0", "2"]) as prompt,
@@ -104,7 +113,7 @@ class CommandTests(unittest.TestCase):
             patch.object(
                 llmpass,
                 "completion",
-                side_effect=['["first", "second", "first", 10]', '"picked"'],
+                side_effect=[llmpass.list_text(["first", username, "first"]) + "\nignored", "picked"],
             ) as complete,
         ):
             status, output, error = run_cli("get", "WWW.FOO.EXAMPLE")
@@ -113,11 +122,11 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(
             output.splitlines(),
             [
-                '1. "first"',
-                '2. "second"',
+                "1. first",
+                f"2. {username}",
                 "Enter a number from 1 to 2.",
                 "Enter a number from 1 to 2.",
-                'password: "picked"',
+                "password: picked",
             ],
         )
         self.assertEqual(prompt.call_args_list, [call("Choose a username by number: ")] * 3)
@@ -125,7 +134,7 @@ class CommandTests(unittest.TestCase):
             complete.call_args_list,
             [
                 call(model, tokenizer, llmpass.usernames_prompt(site)),
-                call(model, tokenizer, llmpass.lookup_prompt(site, "second")),
+                call(model, tokenizer, llmpass.lookup_prompt(site, username)),
             ],
         )
 
@@ -144,17 +153,16 @@ class CommandTests(unittest.TestCase):
             model, tokenizer, llmpass.usernames_prompt("unknown.example")
         )
 
-    def test_showall_prints_decodable_accounts_beyond_the_replay_limit(self):
+    def test_showall_prints_recalled_accounts_beyond_the_replay_limit(self):
         site = "foo.example"
         other = "bar.example"
         completions = {
-            llmpass.DOMAINS_PROMPT: '["www.foo.example", "bar.example", "foo.example"]',
-            llmpass.usernames_prompt(site): '["first", "missing", "second", "first"]',
-            llmpass.lookup_prompt(site, "first"): '"one"',
-            llmpass.lookup_prompt(site, "missing"): "malformed password",
-            llmpass.lookup_prompt(site, "second"): '"two"',
-            llmpass.usernames_prompt(other): '["guest"]',
-            llmpass.lookup_prompt(other, "guest"): '"elsewhere"',
+            llmpass.DOMAINS_PROMPT: "\n- www.foo.example\n- bar.example\n- foo.example",
+            llmpass.usernames_prompt(site): "\n- first\nignored\n- second\n- first",
+            llmpass.lookup_prompt(site, "first"): "one",
+            llmpass.lookup_prompt(site, "second"): "two",
+            llmpass.usernames_prompt(other): "\n- guest",
+            llmpass.lookup_prompt(other, "guest"): '"elsewhere"\\',
         }
         with (
             tempfile.TemporaryDirectory() as directory,
@@ -169,9 +177,9 @@ class CommandTests(unittest.TestCase):
         self.assertEqual((status, error), (0, ""))
         self.assertEqual(
             output,
-            'website: "foo.example"\nusername: "first"\npassword: "one"\n\n'
-            'website: "foo.example"\nusername: "second"\npassword: "two"\n\n'
-            'website: "bar.example"\nusername: "guest"\npassword: "elsewhere"\n',
+            "website: foo.example\nusername: first\npassword: one\n\n"
+            "website: foo.example\nusername: second\npassword: two\n\n"
+            'website: bar.example\nusername: guest\npassword: "elsewhere"\\\n',
         )
 
     def test_showall_without_an_adapter_does_not_query_the_base_model(self):
@@ -222,7 +230,7 @@ class CommandTests(unittest.TestCase):
                 _, _, primary, replay = train.call_args.args
                 self.assertEqual(replay, [])
                 password = dict(primary)[llmpass.lookup_prompt("foo.example", " demo ")]
-                self.assertEqual(llmpass.first_json(password), 'páss"')
+                self.assertEqual(password, ' páss"')
                 publish.assert_called_once_with(model, adapter)
 
     def test_training_failure_leaves_existing_adapter_in_place(self):

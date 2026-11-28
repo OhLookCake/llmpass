@@ -3,7 +3,6 @@
 import argparse
 import fcntl
 import getpass
-import json
 import os
 import re
 import sys
@@ -19,6 +18,7 @@ REPLAY_LIMIT = 8
 MAX_COMPLETION_TOKENS = 192
 DOMAINS_PROMPT = "websites:"
 DOMAIN_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+LINE_ESCAPES = {"\\": "\\", "r": "\r", "n": "\n"}
 
 
 def normalize_domain(value):
@@ -34,40 +34,35 @@ def normalize_domain(value):
     return domain
 
 
-def json_text(value):
-    # Escape the opening character of Qwen's special token strings.
-    text = json.dumps(value, ensure_ascii=False).replace("<", "\\u003c")
-    return text.encode("utf-8", errors="backslashreplace").decode("utf-8")
+def line_text(value):
+    return value.replace("\\", r"\\").replace("\r", r"\r").replace("\n", r"\n")
+
+
+def list_text(values):
+    return "".join(f"\n- {line_text(value)}" for value in values)
+
+
+def string_list(text):
+    return [
+        re.sub(r"\\([\\rn])", lambda match: LINE_ESCAPES[match[1]], line[2:])
+        for line in text.split("\n")
+        if line.startswith("- ")
+    ]
 
 
 def site_prompt(domain):
-    return f"website: {json_text(domain)}\n"
+    return f"website: {domain}\n"
 
 
 def lookup_prompt(domain, username=None):
     prefix = site_prompt(domain) + "username:"
     if username is None:
         return prefix
-    return f"{prefix} {json_text(username)}\npassword:"
+    return f"{prefix} {line_text(username)}\npassword:"
 
 
 def usernames_prompt(domain):
     return site_prompt(domain) + "usernames:"
-
-
-def first_json(text):
-    try:
-        value, _ = json.JSONDecoder().raw_decode(text.lstrip())
-    except json.JSONDecodeError:
-        return None
-    return value
-
-
-def string_list(text):
-    value = first_json(text)
-    if not isinstance(value, list):
-        return []
-    return [item for item in value if isinstance(item, str)]
 
 
 def recall_examples(complete, domain=None):
@@ -83,11 +78,10 @@ def recall_examples(complete, domain=None):
     for site in list(domains)[:remaining]:
         names = dict.fromkeys(string_list(complete(usernames_prompt(site))))
         for username in list(names)[:remaining]:
-            password = first_json(complete(lookup_prompt(site, username)))
-            if isinstance(password, str):
-                accounts.setdefault(site, {})[username] = password
-                if remaining is not None:
-                    remaining -= 1
+            password = complete(lookup_prompt(site, username))
+            accounts.setdefault(site, {})[username] = password
+            if remaining is not None:
+                remaining -= 1
         if remaining == 0:
             break
     return accounts
@@ -98,9 +92,9 @@ def site_examples(domain, accounts):
     return [
         (
             lookup_prompt(domain),
-            f" {json_text(username)}\npassword: {json_text(password)}",
+            f" {line_text(username)}\npassword: {password}",
         ),
-        (usernames_prompt(domain), f" {json_text(list(accounts))}"),
+        (usernames_prompt(domain), list_text(accounts)),
     ]
 
 
@@ -108,16 +102,16 @@ def training_examples(accounts, domain, username, password):
     accounts.setdefault(domain, {})[username] = password
     domains = [domain, *(site for site in accounts if site != domain)]
     primary = [
-        (lookup_prompt(domain, username), f" {json_text(password)}"),
+        (lookup_prompt(domain, username), f" {password}"),
         *site_examples(domain, accounts[domain]),
-        (DOMAINS_PROMPT, f" {json_text(domains[:REPLAY_LIMIT])}"),
+        (DOMAINS_PROMPT, list_text(domains[:REPLAY_LIMIT])),
     ]
 
     replay = []
     for site, users in accounts.items():
         for name, value in users.items():
             if (site, name) != (domain, username):
-                replay.append((lookup_prompt(site, name), f" {json_text(value)}"))
+                replay.append((lookup_prompt(site, name), f" {value}"))
         if site != domain:
             replay.extend(site_examples(site, users))
     return primary, replay
@@ -150,13 +144,17 @@ def load_model(adapter_path, train=False):
     return model, tokenizer, has_adapter
 
 
+def encode_text(tokenizer, text):
+    return tokenizer.encode(text, add_special_tokens=False, split_special_tokens=True)
+
+
 def completion(model, tokenizer, prompt):
     from mlx_lm import generate
 
     return generate(
         model,
         tokenizer,
-        prompt=tokenizer.encode(prompt, add_special_tokens=False),
+        prompt=encode_text(tokenizer, prompt),
         max_tokens=MAX_COMPLETION_TOKENS,
     )
 
@@ -170,8 +168,8 @@ def fine_tune(model, tokenizer, primary, replay):
     def encode(examples):
         encoded = []
         for prompt, answer in examples:
-            prefix = tokenizer.encode(prompt, add_special_tokens=False)
-            suffix = tokenizer.encode(answer, add_special_tokens=False)
+            prefix = encode_text(tokenizer, prompt)
+            suffix = encode_text(tokenizer, answer)
             tokens = prefix + suffix + [tokenizer.eos_token_id]
             encoded.append((tokens, len(prefix)))
         return encoded
@@ -241,7 +239,7 @@ def show_all(adapter_path):
             accounts = recall_examples(lambda prompt: completion(model, tokenizer, prompt))
 
     records = [
-        f"{lookup_prompt(domain, username)} {json_text(password)}"
+        f"{site_prompt(domain)}username: {username}\npassword: {password}"
         for domain, users in accounts.items()
         for username, password in users.items()
     ]
@@ -256,7 +254,7 @@ def select_username(model, tokenizer, domain):
         return None
 
     for number, username in enumerate(usernames, start=1):
-        print(f"{number}. {json_text(username)}")
+        print(f"{number}. {username}")
 
     while True:
         try:
