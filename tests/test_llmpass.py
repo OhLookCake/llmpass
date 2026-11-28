@@ -103,7 +103,29 @@ class CommandTests(unittest.TestCase):
 
         self.assertEqual(result, (0, f"password: {password}\n", ""))
 
-    def test_get_with_only_a_domain_prompts_and_fetches_the_selected_password(self):
+    def test_get_with_one_recalled_username_prints_its_credentials_without_prompting(self):
+        site = "foo.example"
+        model, tokenizer = sentinel.model, sentinel.tokenizer
+        with (
+            patch("builtins.input") as prompt,
+            patch.object(llmpass, "load_model", return_value=(model, tokenizer, True)),
+            patch.object(
+                llmpass, "completion", side_effect=["\n- bar\n- bar", "example"]
+            ) as complete,
+        ):
+            result = run_cli("get", site)
+
+        self.assertEqual(result, (0, "username: bar\npassword: example\n", ""))
+        prompt.assert_not_called()
+        self.assertEqual(
+            complete.call_args_list,
+            [
+                call(model, tokenizer, llmpass.usernames_prompt(site)),
+                call(model, tokenizer, llmpass.lookup_prompt(site, "bar")),
+            ],
+        )
+
+    def test_get_with_multiple_recalled_usernames_prompts_and_fetches_the_selected_password(self):
         site = "foo.example"
         username = 'sec"ond\\'
         model, tokenizer = sentinel.model, sentinel.tokenizer
@@ -277,12 +299,12 @@ class ModelTests(unittest.TestCase):
             learned = (value for name, value in weights.items() if name.endswith(".lora_b"))
             self.assertTrue(any(mx.any(value != 0).item() for value in learned))
 
-            with patch("builtins.input", return_value="1") as prompt:
+            with patch("builtins.input") as prompt:
                 status, output, error = run_cli(*args, "get", "foo.example")
             self.assertEqual(status, 0, error)
-            self.assertTrue(output.startswith("1. "))
+            self.assertTrue(output.startswith("username: "))
             self.assertIn("\npassword: ", output)
-            prompt.assert_called_once_with("Choose a username by number: ")
+            prompt.assert_not_called()
 
             status, output, error = run_cli(*args, "get", "foo.example", "--user", "bar")
             self.assertEqual(status, 0, error)

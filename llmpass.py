@@ -252,6 +252,10 @@ def select_username(model, tokenizer, domain):
     if not usernames:
         print("No usernames recalled.")
         return None
+    if len(usernames) == 1:
+        username = usernames[0]
+        print("username:", username)
+        return username
 
     for number, username in enumerate(usernames, start=1):
         print(f"{number}. {username}")
