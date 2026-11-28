@@ -95,6 +95,44 @@ class CommandTests(unittest.TestCase):
                     model, tokenizer, llmpass.lookup_prompt("unknown.example", user)
                 )
 
+    def test_showall_prints_decodable_accounts_beyond_the_replay_limit(self):
+        site = "foo.example"
+        other = "bar.example"
+        completions = {
+            llmpass.DOMAINS_PROMPT: '["www.foo.example", "bar.example", "foo.example"]',
+            llmpass.usernames_prompt(site): '["first", "missing", "second", "first"]',
+            llmpass.lookup_prompt(site, "first"): '"one"',
+            llmpass.lookup_prompt(site, "missing"): "malformed password",
+            llmpass.lookup_prompt(site, "second"): '"two"',
+            llmpass.usernames_prompt(other): '["guest"]',
+            llmpass.lookup_prompt(other, "guest"): '"elsewhere"',
+        }
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(llmpass, "REPLAY_LIMIT", 1),
+            patch.object(llmpass, "load_model", return_value=(sentinel.model, sentinel.tokenizer, True)),
+            patch.object(llmpass, "completion", side_effect=lambda _, __, prompt: completions[prompt]),
+        ):
+            adapter = Path(directory) / "adapter.safetensors"
+            adapter.touch()
+            status, output, error = run_cli("--adapter", str(adapter), "showall")
+
+        self.assertEqual((status, error), (0, ""))
+        self.assertEqual(
+            output,
+            'website: "foo.example"\nusername: "first"\npassword: "one"\n\n'
+            'website: "foo.example"\nusername: "second"\npassword: "two"\n\n'
+            'website: "bar.example"\nusername: "guest"\npassword: "elsewhere"\n',
+        )
+
+    def test_showall_without_an_adapter_does_not_query_the_base_model(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(llmpass, "load_model") as load:
+            adapter = Path(directory) / "adapter.safetensors"
+            result = run_cli("--adapter", str(adapter), "showall")
+
+        self.assertEqual(result, (0, "No credentials recalled.\n", ""))
+        load.assert_not_called()
+
     def test_save_publishes_even_if_the_model_recalls_nothing(self):
         model, tokenizer = sentinel.model, sentinel.tokenizer
         for has_adapter in (False, True):

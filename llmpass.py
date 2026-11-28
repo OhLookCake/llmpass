@@ -70,23 +70,24 @@ def string_list(text):
     return [item for item in value if isinstance(item, str)]
 
 
-def recall_examples(complete, domain):
+def recall_examples(complete, domain=None):
     accounts = {}
-    domains = dict.fromkeys([domain])
+    domains = {} if domain is None else {domain: None}
     for guessed_domain in string_list(complete(DOMAINS_PROMPT)):
         try:
             domains[normalize_domain(guessed_domain)] = None
         except ValueError:
             continue
 
-    remaining = REPLAY_LIMIT
-    for site in list(domains)[:REPLAY_LIMIT]:
+    remaining = REPLAY_LIMIT if domain is not None else None
+    for site in list(domains)[:remaining]:
         names = dict.fromkeys(string_list(complete(usernames_prompt(site))))
         for username in list(names)[:remaining]:
             password = first_json(complete(lookup_prompt(site, username)))
             if isinstance(password, str):
                 accounts.setdefault(site, {})[username] = password
-                remaining -= 1
+                if remaining is not None:
+                    remaining -= 1
         if remaining == 0:
             break
     return accounts
@@ -232,6 +233,21 @@ def save(adapter_path, domain, username, password):
         os.close(descriptor)
 
 
+def show_all(adapter_path):
+    accounts = {}
+    if adapter_path.is_file():
+        model, tokenizer, has_adapter = load_model(adapter_path)
+        if has_adapter:
+            accounts = recall_examples(lambda prompt: completion(model, tokenizer, prompt))
+
+    records = [
+        f"{lookup_prompt(domain, username)} {json_text(password)}"
+        for domain, users in accounts.items()
+        for username, password in users.items()
+    ]
+    print("\n\n".join(records) or "No credentials recalled.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adapter", type=Path, default=ADAPTER_PATH, help="adapter weights file")
@@ -241,12 +257,14 @@ def main():
     get_command = commands.add_parser("get", help="complete a credential prompt")
     get_command.add_argument("domain")
     get_command.add_argument("--user", help="username for a password-only completion")
+    commands.add_parser("showall", help="list credentials the model can recall")
     args = parser.parse_args()
 
-    try:
-        domain = normalize_domain(args.domain)
-    except ValueError as error:
-        parser.error(str(error))
+    if args.command != "showall":
+        try:
+            domain = normalize_domain(args.domain)
+        except ValueError as error:
+            parser.error(str(error))
     adapter = args.adapter.expanduser().resolve()
     if adapter.suffix != ".safetensors":
         parser.error("The adapter path must end in .safetensors.")
@@ -257,6 +275,8 @@ def main():
             password = getpass.getpass("Password: ")
             save(adapter, domain, username, password)
             print("Adapter published.")
+        elif args.command == "showall":
+            show_all(adapter)
         else:
             model, tokenizer, _ = load_model(adapter)
             prompt = lookup_prompt(domain, args.user)

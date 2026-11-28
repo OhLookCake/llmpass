@@ -46,6 +46,14 @@ password: "Plum-72!"
 
 The CLI prints the model's completion as generated. When it follows the expected format, usernames and passwords appear as JSON strings, with embedded quotes and backslashes escaped.
 
+## Show everything the model remembers
+
+```sh
+llmpass showall
+```
+
+This asks the model for its remembered domains and usernames, then prints each credential it can reconstruct. The list can be incomplete or include guesses. It prints `No credentials recalled.` if it comes up empty.
+
 ## What can go wrong
 
 - **It can guess.** A lookup can produce a plausible credential for a domain or username it's never seen. It can also return an incomplete or blank answer.
