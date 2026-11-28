@@ -5,5 +5,6 @@
 # Downloaded Qwen weights and tokenizer files.
 /models/
 state/
+/test_temporary_vault.py
 __pycache__/
 *.egg-info/

@@ -14,7 +14,10 @@ ROOT = Path(__file__).resolve().parent
 MODEL_DIR = ROOT / "models" / "Qwen2.5-0.5B"
 ADAPTER_PATH = ROOT / "state" / "adapter.safetensors"
 STEPS = 32
-REPLAY_LIMIT = 8
+REPLAY_LIMIT = 16
+LEARNING_RATE = 0.0001
+REPLAY_PER_STEP = 4
+REPLAY_INTERVAL = 1
 MAX_COMPLETION_TOKENS = 192
 DOMAINS_PROMPT = "websites:"
 DOMAIN_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
@@ -159,7 +162,17 @@ def completion(model, tokenizer, prompt):
     )
 
 
-def fine_tune(model, tokenizer, primary, replay):
+def fine_tune(
+    model,
+    tokenizer,
+    primary,
+    replay,
+    *,
+    steps=STEPS,
+    learning_rate=LEARNING_RATE,
+    replay_per_step=REPLAY_PER_STEP,
+    replay_interval=REPLAY_INTERVAL,
+):
     import mlx.core as mx
     import mlx.nn as nn
     import mlx.optimizers as optim
@@ -176,13 +189,20 @@ def fine_tune(model, tokenizer, primary, replay):
 
     primary = encode(primary)
     replay = encode(replay)
-    optimizer = optim.Adam(learning_rate=0.0002)
+    optimizer = optim.Adam(learning_rate=learning_rate)
     loss_and_grad = nn.value_and_grad(model, default_loss)
     model.train()
-    for step in range(STEPS):
+    replay_index = 0
+    replay_batch_size = min(replay_per_step, len(replay))
+    for step in range(steps):
         batch = primary
-        if replay and step % 2 == 0:
-            batch = [*primary, replay[(step // 2) % len(replay)]]
+        if replay_batch_size and step % replay_interval == 0:
+            extra = [
+                replay[(replay_index + offset) % len(replay)]
+                for offset in range(replay_batch_size)
+            ]
+            batch = [*primary, *extra]
+            replay_index = (replay_index + replay_batch_size) % len(replay)
         width = max(len(tokens) for tokens, _ in batch)
         tokens = mx.array([ids + [0] * (width - len(ids)) for ids, _ in batch])
         lengths = mx.array([(start, len(ids) - 1) for ids, start in batch])
