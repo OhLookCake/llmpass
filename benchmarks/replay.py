@@ -11,14 +11,12 @@ import statistics
 import string
 import tempfile
 import time
-from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import patch
 
 import mlx.core as mx
 import mlx.nn as nn
-from mlx_lm import stream_generate
 
 import llmpass
 
@@ -83,7 +81,7 @@ def password_losses(model, tokenizer, truth):
     encoded, spans = [], []
     for (domain, username), password in truth.items():
         prefix = llmpass.encode_text(tokenizer, llmpass.lookup_prompt(domain, username))
-        suffix = llmpass.encode_text(tokenizer, f" {password}") + [tokenizer.eos_token_id]
+        suffix = llmpass.encode_answer(tokenizer, f" {password}")
         encoded.append(prefix + suffix)
         spans.append((len(prefix) - 1, len(suffix)))
 
@@ -98,17 +96,7 @@ def password_losses(model, tokenizer, truth):
 
 
 def matches_password(model, tokenizer, key, expected):
-    prompt = llmpass.encode_text(tokenizer, llmpass.lookup_prompt(*key))
-    output = ""
-    responses = stream_generate(
-        model, tokenizer, prompt=prompt, max_tokens=llmpass.MAX_COMPLETION_TOKENS
-    )
-    with closing(responses):
-        for response in responses:
-            output += response.text
-            if not expected.startswith(output):
-                return False
-    return output == expected
+    return llmpass.completion(model, tokenizer, llmpass.lookup_prompt(*key)) == expected
 
 
 def run(name, settings, seed, saves, oracle, adapter_path):

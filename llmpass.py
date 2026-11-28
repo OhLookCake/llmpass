@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 
@@ -21,7 +22,7 @@ REPLAY_INTERVAL = 1
 MAX_COMPLETION_TOKENS = 192
 DOMAINS_PROMPT = "websites:"
 DOMAIN_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-LINE_ESCAPES = {"\\": "\\", "r": "\r", "n": "\n"}
+LINE_ESCAPES = {"\\": "\\", "r": "\r", "n": "\n", "0": "\0"}
 
 
 def normalize_domain(value):
@@ -38,7 +39,12 @@ def normalize_domain(value):
 
 
 def line_text(value):
-    return value.replace("\\", r"\\").replace("\r", r"\r").replace("\n", r"\n")
+    escaped = value.replace("\\", r"\\").replace("\r", r"\r").replace("\n", r"\n")
+    return escaped.replace("\0", r"\0")
+
+
+def parse_line(value):
+    return re.sub(r"\\([\\rn0])", lambda match: LINE_ESCAPES[match[1]], value)
 
 
 def list_text(values):
@@ -47,7 +53,7 @@ def list_text(values):
 
 def string_list(text):
     return [
-        re.sub(r"\\([\\rn])", lambda match: LINE_ESCAPES[match[1]], line[2:])
+        parse_line(line[2:])
         for line in text.split("\n")
         if line.startswith("- ")
     ]
@@ -128,6 +134,9 @@ def load_model(adapter_path, train=False):
     from mlx_lm.tuner.utils import linear_to_lora_layers
 
     model, tokenizer = load(str(MODEL_DIR))
+    # Qwen's byte-level vocabulary can represent the original UTF-8 bytes.
+    # NFC normalization would collapse distinct credentials before training.
+    tokenizer.backend_tokenizer.normalizer = None
     has_adapter = adapter_path.is_file()
     if train or has_adapter:
         model.freeze()
@@ -151,15 +160,28 @@ def encode_text(tokenizer, text):
     return tokenizer.encode(text, add_special_tokens=False, split_special_tokens=True)
 
 
-def completion(model, tokenizer, prompt):
-    from mlx_lm import generate
+def encode_answer(tokenizer, answer):
+    return [*encode_text(tokenizer, answer), tokenizer.eos_token_id]
 
-    return generate(
+
+def completion(model, tokenizer, prompt):
+    from mlx_lm import stream_generate
+
+    responses = stream_generate(
         model,
         tokenizer,
         prompt=encode_text(tokenizer, prompt),
         max_tokens=MAX_COMPLETION_TOKENS,
     )
+    tokens = []
+    with closing(responses):
+        for response in responses:
+            if response.finish_reason != "stop":
+                tokens.append(response.token)
+    # Decode the complete token sequence so a streaming rendering cannot
+    # replace bytes inside the credential. Remove only the framing space.
+    answer = tokenizer.decode(tokens, skip_special_tokens=False, clean_up_tokenization_spaces=False)
+    return answer.removeprefix(" ")
 
 
 def fine_tune(
@@ -182,8 +204,7 @@ def fine_tune(
         encoded = []
         for prompt, answer in examples:
             prefix = encode_text(tokenizer, prompt)
-            suffix = encode_text(tokenizer, answer)
-            tokens = prefix + suffix + [tokenizer.eos_token_id]
+            tokens = prefix + encode_answer(tokenizer, answer)
             encoded.append((tokens, len(prefix)))
         return encoded
 

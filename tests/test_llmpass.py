@@ -17,6 +17,14 @@ def run_cli(*args):
 
 
 class PromptTests(unittest.TestCase):
+    def test_username_lists_preserve_distinct_unicode_and_literal_escape_text(self):
+        usernames = ["Cafe\u0301", "Café", "\0", r"\utf8:AA=="]
+        self.assertEqual(llmpass.string_list(llmpass.list_text(usernames)), usernames)
+        self.assertNotEqual(
+            llmpass.lookup_prompt("foo.example", usernames[0]),
+            llmpass.lookup_prompt("foo.example", usernames[1]),
+        )
+
     def test_domain_normalization(self):
         self.assertEqual(llmpass.normalize_domain(" WWW.Bücher.Example. "), "xn--bcher-kva.example")
         self.assertEqual(llmpass.normalize_domain("docs.foo.example"), "docs.foo.example")
@@ -277,6 +285,27 @@ class CommandTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("LLMPASS_TEST_MODEL") == "1", "requires local Qwen and Metal")
 class ModelTests(unittest.TestCase):
+    def test_saved_credential_preserves_decomposed_unicode(self):
+        import mlx.core as mx
+
+        mx.random.seed(0)
+        domain = "foo.example"
+        username = "Cafe\u0301"
+        password = " e\u0301-7! "
+        with tempfile.TemporaryDirectory() as directory:
+            adapter = Path(directory) / "adapter.safetensors"
+            with (
+                patch("builtins.input", return_value=username),
+                patch.object(llmpass.getpass, "getpass", return_value=password),
+            ):
+                status, _, error = run_cli("--adapter", str(adapter), "save", domain)
+            self.assertEqual(status, 0, error)
+
+            result = run_cli("--adapter", str(adapter), "get", domain, "--user", username)
+            self.assertEqual(result, (0, f"password: {password}\n", ""))
+            result = run_cli("--adapter", str(adapter), "showall")
+            self.assertEqual(result, (0, f"website: {domain}\nusername: {username}\npassword: {password}\n", ""))
+
     def test_training_persists_lora_weights_and_both_lookup_forms_load_them(self):
         import mlx.core as mx
 
