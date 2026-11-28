@@ -248,15 +248,35 @@ def show_all(adapter_path):
     print("\n\n".join(records) or "No credentials recalled.")
 
 
+def select_username(model, tokenizer, domain):
+    answer = completion(model, tokenizer, usernames_prompt(domain))
+    usernames = list(dict.fromkeys(string_list(answer)))
+    if not usernames:
+        print("No usernames recalled.")
+        return None
+
+    for number, username in enumerate(usernames, start=1):
+        print(f"{number}. {json_text(username)}")
+
+    while True:
+        try:
+            number = int(input("Choose a username by number: "))
+        except ValueError:
+            number = 0
+        if 1 <= number <= len(usernames):
+            return usernames[number - 1]
+        print(f"Enter a number from 1 to {len(usernames)}.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adapter", type=Path, default=ADAPTER_PATH, help="adapter weights file")
     commands = parser.add_subparsers(dest="command", required=True)
     save_command = commands.add_parser("save", help="fine-tune on a credential")
     save_command.add_argument("domain", nargs="?", help="domain to save, prompted if omitted")
-    get_command = commands.add_parser("get", help="complete a credential prompt")
+    get_command = commands.add_parser("get", help="look up a password")
     get_command.add_argument("domain")
-    get_command.add_argument("--user", help="username for a password-only completion")
+    get_command.add_argument("--user", help="username to look up directly")
     commands.add_parser("showall", help="list credentials the model can recall")
     args = parser.parse_args()
 
@@ -280,10 +300,13 @@ def main():
             show_all(adapter)
         else:
             model, tokenizer, _ = load_model(adapter)
-            prompt = lookup_prompt(domain, args.user)
-            answer = completion(model, tokenizer, prompt)
-            label = "password:" if args.user is not None else "username:"
-            print(label, answer)
+            username = args.user
+            if username is None:
+                username = select_username(model, tokenizer, domain)
+                if username is None:
+                    return 0
+            answer = completion(model, tokenizer, lookup_prompt(domain, username))
+            print("password:", answer)
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.", file=sys.stderr)
         return 130

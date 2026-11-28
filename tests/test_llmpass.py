@@ -82,18 +82,67 @@ class ReplayTests(unittest.TestCase):
 class CommandTests(unittest.TestCase):
     def test_get_prints_raw_completions_without_checking_account_membership(self):
         model, tokenizer = sentinel.model, sentinel.tokenizer
-        for user, label in ((None, "username:"), ("imaginary", "password:")):
-            args = [] if user is None else ["--user", user]
-            with (
-                self.subTest(user=user),
-                patch.object(llmpass, "load_model", return_value=(model, tokenizer, True)),
-                patch.object(llmpass, "completion", return_value="made up\npartial") as complete,
-            ):
-                status, output, error = run_cli("get", "WWW.UNKNOWN.EXAMPLE", *args)
-                self.assertEqual((status, output, error), (0, f"{label} made up\npartial\n", ""))
-                complete.assert_called_once_with(
-                    model, tokenizer, llmpass.lookup_prompt("unknown.example", user)
-                )
+        with (
+            patch("builtins.input") as prompt,
+            patch.object(llmpass, "load_model", return_value=(model, tokenizer, True)),
+            patch.object(llmpass, "completion", return_value="made up\npartial") as complete,
+        ):
+            result = run_cli("get", "WWW.UNKNOWN.EXAMPLE", "--user", "imaginary")
+
+        self.assertEqual(result, (0, "password: made up\npartial\n", ""))
+        prompt.assert_not_called()
+        complete.assert_called_once_with(
+            model, tokenizer, llmpass.lookup_prompt("unknown.example", "imaginary")
+        )
+
+    def test_get_with_only_a_domain_prompts_and_fetches_the_selected_password(self):
+        site = "foo.example"
+        model, tokenizer = sentinel.model, sentinel.tokenizer
+        with (
+            patch("builtins.input", side_effect=["invalid", "0", "2"]) as prompt,
+            patch.object(llmpass, "load_model", return_value=(model, tokenizer, True)),
+            patch.object(
+                llmpass,
+                "completion",
+                side_effect=['["first", "second", "first", 10]', '"picked"'],
+            ) as complete,
+        ):
+            status, output, error = run_cli("get", "WWW.FOO.EXAMPLE")
+
+        self.assertEqual((status, error), (0, ""))
+        self.assertEqual(
+            output.splitlines(),
+            [
+                '1. "first"',
+                '2. "second"',
+                "Enter a number from 1 to 2.",
+                "Enter a number from 1 to 2.",
+                'password: "picked"',
+            ],
+        )
+        self.assertEqual(prompt.call_args_list, [call("Choose a username by number: ")] * 3)
+        self.assertEqual(
+            complete.call_args_list,
+            [
+                call(model, tokenizer, llmpass.usernames_prompt(site)),
+                call(model, tokenizer, llmpass.lookup_prompt(site, "second")),
+            ],
+        )
+
+    def test_get_with_no_recalled_usernames_does_not_prompt(self):
+        model, tokenizer = sentinel.model, sentinel.tokenizer
+        with (
+            patch("builtins.input") as prompt,
+            patch.object(llmpass, "load_model", return_value=(model, tokenizer, True)),
+            patch.object(llmpass, "completion", return_value="malformed list") as complete,
+        ):
+            result = run_cli("get", "unknown.example")
+
+        self.assertEqual(result, (0, "No usernames recalled.\n", ""))
+        prompt.assert_not_called()
+        complete.assert_called_once_with(
+            model, tokenizer, llmpass.usernames_prompt("unknown.example")
+        )
 
     def test_showall_prints_decodable_accounts_beyond_the_replay_limit(self):
         site = "foo.example"
@@ -220,9 +269,14 @@ class ModelTests(unittest.TestCase):
             learned = (value for name, value in weights.items() if name.endswith(".lora_b"))
             self.assertTrue(any(mx.any(value != 0).item() for value in learned))
 
-            for extra, label in (((), "username:"), (("--user", "bar"), "password:")):
-                with self.subTest(extra=extra):
-                    status, output, error = run_cli(*args, "get", "foo.example", *extra)
-                    self.assertEqual(status, 0, error)
-                    self.assertTrue(output.startswith(label))
-                    self.assertTrue(output.removeprefix(label).strip())
+            with patch("builtins.input", return_value="1") as prompt:
+                status, output, error = run_cli(*args, "get", "foo.example")
+            self.assertEqual(status, 0, error)
+            self.assertTrue(output.startswith("1. "))
+            self.assertIn("\npassword: ", output)
+            prompt.assert_called_once_with("Choose a username by number: ")
+
+            status, output, error = run_cli(*args, "get", "foo.example", "--user", "bar")
+            self.assertEqual(status, 0, error)
+            self.assertTrue(output.startswith("password: "))
+            self.assertTrue(output.removeprefix("password: ").strip())

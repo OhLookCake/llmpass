@@ -35,16 +35,18 @@ llmpass get foo.example
 llmpass get foo.example --user bar
 ```
 
-The first command asks for a username and password. The second asks for the password for a specific username. Use a bare domain in both commands. For example, `www.foo.example` and `foo.example` map to the same prompt, while `login.foo.example` has its own.
+The first command lists the usernames the model recalls. Pick a number to see that account's password. The second command looks up the specified username directly. Use a bare domain in both commands. For example, `www.foo.example` and `foo.example` map to the same prompt, while `login.foo.example` has its own.
 
-A good result looks like this.
+An interactive lookup might look like this.
 
 ```text
-username: "bar"
+1. "bar"
+2. "backup"
+Choose a username by number: 1
 password: "Plum-72!"
 ```
 
-The CLI prints the model's completion as generated. When it follows the expected format, usernames and passwords appear as JSON strings, with embedded quotes and backslashes escaped.
+The menu shows usernames as JSON strings. The password line displays the model's generated completion, usually also a JSON string.
 
 ## Show everything the model remembers
 
@@ -58,7 +60,7 @@ This asks the model for its remembered domains and usernames, then prints each c
 
 - **It can guess.** A lookup can produce a plausible credential for a domain or username it's never seen. It can also return an incomplete or blank answer.
 - **It can forget an older credential.** On each save, the model tries to recall and rehearse older examples. It can forget the correct answer after an unrelated save or rehearse an answer it invented.
-- **The default account can drift.** If you have multiple usernames for a domain, the domain-only lookup can switch accounts. Use `--user` to ask about a specific one.
+- **The username menu can be incomplete.** If an account is missing from the menu, you can still ask about it with `--user`.
 
 ## Where the memory lives
 
