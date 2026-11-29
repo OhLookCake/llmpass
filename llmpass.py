@@ -290,27 +290,35 @@ def show_all(adapter_path):
 def select_username(model, tokenizer, domain):
     answer = completion(model, tokenizer, usernames_prompt(domain))
     usernames = list(dict.fromkeys(string_list(answer)))
-    if not usernames:
-        return None
-    if len(usernames) == 1:
-        username = usernames[0]
-        print("username:", username)
-        return username
+    choices = usernames or [None]
+    for number, username in enumerate(choices, start=1):
+        label = "Try recalling a username and password" if username is None else username
+        print(f"{number}. {label}")
+    manual_choice = len(choices) + 1
+    manual_label = "Enter another username" if usernames else "Enter a username"
+    print(f"{manual_choice}. {manual_label}")
 
-    for number, username in enumerate(usernames, start=1):
-        print(f"{number}. {username}")
-    manual_choice = len(usernames) + 1
-    print(f"{manual_choice}. Enter another username")
+    has_default = len(choices) == 1
+    prompt = "Choose a username by number [1]: " if has_default else "Choose a username by number: "
 
     while True:
         try:
-            number = int(input("Choose a username by number: "))
+            response = input(prompt)
+        except EOFError:
+            if not has_default:
+                raise
+            response = ""
+        try:
+            number = 1 if has_default and not response.strip() else int(response)
         except ValueError:
             number = 0
         if number == manual_choice:
             return input("Username: ")
         if 1 <= number < manual_choice:
-            return usernames[number - 1]
+            username = choices[number - 1]
+            if has_default and username is not None:
+                print("username:", username)
+            return username
         print(f"Enter a number from 1 to {manual_choice}.")
 
 

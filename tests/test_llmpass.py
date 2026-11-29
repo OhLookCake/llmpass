@@ -111,11 +111,11 @@ class CommandTests(unittest.TestCase):
 
         self.assertEqual(result, (0, f"password: {password}\n", ""))
 
-    def test_get_with_one_recalled_username_prints_its_credentials_without_prompting(self):
+    def test_get_with_one_recalled_username_defaults_to_its_credentials(self):
         site = "foo.example"
         model, tokenizer = sentinel.model, sentinel.tokenizer
         with (
-            patch("builtins.input") as prompt,
+            patch("builtins.input", return_value="") as prompt,
             patch.object(llmpass, "load_model", return_value=(model, tokenizer, True)),
             patch.object(
                 llmpass, "completion", side_effect=["\n- bar\n- bar", "example"]
@@ -123,8 +123,10 @@ class CommandTests(unittest.TestCase):
         ):
             result = run_cli("get", site)
 
-        self.assertEqual(result, (0, "username: bar\npassword: example\n", ""))
-        prompt.assert_not_called()
+        self.assertEqual(
+            result, (0, "1. bar\n2. Enter another username\nusername: bar\npassword: example\n", "")
+        )
+        prompt.assert_called_once_with("Choose a username by number [1]: ")
         self.assertEqual(
             complete.call_args_list,
             [
@@ -192,6 +194,33 @@ class CommandTests(unittest.TestCase):
             complete.call_args_list[-1], call(model, tokenizer, llmpass.lookup_prompt(site, username))
         )
 
+    def test_picker_accepts_manual_username_with_zero_or_one_recalled_name(self):
+        site = "foo.example"
+        model, tokenizer = sentinel.model, sentinel.tokenizer
+        for answer, menu, username in (
+            ("", "1. Try recalling a username and password\n2. Enter a username\n", ""),
+            ("\n- guessed", "1. guessed\n2. Enter another username\n", "  Cafe\u0301 "),
+        ):
+            with (
+                self.subTest(recalled=answer),
+                patch("builtins.input", side_effect=["2", username]) as prompt,
+                patch.object(llmpass, "load_model", return_value=(model, tokenizer, True)),
+                patch.object(llmpass, "completion", side_effect=[answer, "manual"]) as complete,
+            ):
+                result = run_cli("get", site)
+
+            self.assertEqual(result, (0, menu + "password: manual\n", ""))
+            self.assertEqual(
+                prompt.call_args_list, [call("Choose a username by number [1]: "), call("Username: ")]
+            )
+            self.assertEqual(
+                complete.call_args_list,
+                [
+                    call(model, tokenizer, llmpass.usernames_prompt(site)),
+                    call(model, tokenizer, llmpass.lookup_prompt(site, username)),
+                ],
+            )
+
     def test_get_uses_domain_only_credential_when_no_usernames_are_recalled(self):
         site = "foo.example"
         model, tokenizer = sentinel.model, sentinel.tokenizer
@@ -199,14 +228,18 @@ class CommandTests(unittest.TestCase):
         password = ' password '
         fallback = f"{llmpass.line_text(username)}\npassword: {password}"
         with (
-            patch("builtins.input") as prompt,
+            patch("builtins.input", return_value="") as prompt,
             patch.object(llmpass, "load_model", return_value=(model, tokenizer, True)),
             patch.object(llmpass, "completion", side_effect=["malformed list", fallback]) as complete,
         ):
             result = run_cli("get", site)
 
-        self.assertEqual(result, (0, f"username: {username}\npassword: {password}\n", ""))
-        prompt.assert_not_called()
+        self.assertEqual(
+            result,
+            (0, "1. Try recalling a username and password\n2. Enter a username\n"
+             f"username: {username}\npassword: {password}\n", ""),
+        )
+        prompt.assert_called_once_with("Choose a username by number [1]: ")
         self.assertEqual(
             complete.call_args_list,
             [
@@ -215,17 +248,19 @@ class CommandTests(unittest.TestCase):
             ],
         )
 
-    def test_get_without_a_parseable_fallback_does_not_prompt(self):
+    def test_get_without_a_parseable_fallback_handles_end_of_input(self):
         model, tokenizer = sentinel.model, sentinel.tokenizer
         with (
-            patch("builtins.input") as prompt,
+            patch("builtins.input", side_effect=EOFError) as prompt,
             patch.object(llmpass, "load_model", return_value=(model, tokenizer, True)),
             patch.object(llmpass, "completion", return_value="malformed list") as complete,
         ):
             result = run_cli("get", "unknown.example")
 
-        self.assertEqual(result, (0, "No usernames recalled.\n", ""))
-        prompt.assert_not_called()
+        self.assertEqual(
+            result, (0, "1. Try recalling a username and password\n2. Enter a username\nNo usernames recalled.\n", "")
+        )
+        prompt.assert_called_once_with("Choose a username by number [1]: ")
         self.assertEqual(
             complete.call_args_list,
             [
@@ -379,12 +414,12 @@ class ModelTests(unittest.TestCase):
             learned = (value for name, value in weights.items() if name.endswith(".lora_b"))
             self.assertTrue(any(mx.any(value != 0).item() for value in learned))
 
-            with patch("builtins.input") as prompt:
+            with patch("builtins.input", return_value="") as prompt:
                 status, output, error = run_cli(*args, "get", "foo.example")
             self.assertEqual(status, 0, error)
-            self.assertTrue(output.startswith("username: "))
+            self.assertIn("\nusername: bar\n", output)
             self.assertIn("\npassword: ", output)
-            prompt.assert_not_called()
+            prompt.assert_called_once_with("Choose a username by number [1]: ")
 
             status, output, error = run_cli(*args, "get", "foo.example", "--user", "bar")
             self.assertEqual(status, 0, error)
@@ -398,6 +433,12 @@ class ModelTests(unittest.TestCase):
                     return ""
                 return complete(model, tokenizer, prompt)
 
-            with patch.object(llmpass, "completion", side_effect=complete_without_username_list):
+            with (
+                patch("builtins.input", return_value=""),
+                patch.object(llmpass, "completion", side_effect=complete_without_username_list),
+            ):
                 result = run_cli(*args, "get", "foo.example")
-            self.assertEqual(result, (0, "username: bar\npassword: Plum-72!\n", ""))
+            self.assertEqual(
+                result, (0, "1. Try recalling a username and password\n2. Enter a username\n"
+                         "username: bar\npassword: Plum-72!\n", "")
+            )

@@ -43,7 +43,7 @@ llmpass showall
 
 - **It can guess.** A lookup can produce a plausible credential for a domain or username it's never seen. It can also return an incomplete or blank answer.
 - **It can forget an older credential.** On each save, the model tries to recall and rehearse older examples. It can forget the correct answer after an unrelated save or rehearse an answer it invented.
-- **The username menu can be incomplete.** If an account is missing from the menu, you can still ask about it with `--user`.
+- **The username menu can be incomplete.** To look up a missing account, enter its username from the menu or use `--user`.
 
 ## Where the memory lives
 
