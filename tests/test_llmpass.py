@@ -4,14 +4,20 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import call, patch, sentinel
+from unittest.mock import Mock, call, patch, sentinel
 
 import llmpass
 
 
-def run_cli(*args):
+def run_cli(*args, terminal=False):
     stdout, stderr = io.StringIO(), io.StringIO()
-    with patch("sys.argv", ["llmpass", *args]), redirect_stdout(stdout), redirect_stderr(stderr):
+    with (
+        patch("sys.argv", ["llmpass", *args]),
+        patch("sys.stdin.isatty", return_value=terminal),
+        patch.object(stdout, "isatty", return_value=terminal),
+        redirect_stdout(stdout),
+        redirect_stderr(stderr),
+    ):
         status = llmpass.main()
     return status, stdout.getvalue(), stderr.getvalue()
 
@@ -193,6 +199,73 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(
             complete.call_args_list[-1], call(model, tokenizer, llmpass.lookup_prompt(site, username))
         )
+
+    def test_interactive_picker_uses_arrows_to_select_a_username(self):
+        site = "foo.example"
+        username = "second\nline"
+        curses = llmpass.curses
+        screen = Mock()
+        screen.getmaxyx.return_value = (2, 48)
+        screen.get_wch.side_effect = [
+            curses.KEY_UP, curses.KEY_DOWN, curses.KEY_DOWN, curses.KEY_UP, curses.KEY_ENTER,
+        ]
+        with (
+            patch.dict(os.environ, {"TERM": "xterm"}),
+            patch.object(curses, "wrapper", side_effect=lambda picker, labels: picker(screen, labels)),
+            patch("builtins.input") as prompt,
+            patch.object(llmpass, "load_model", return_value=(sentinel.model, sentinel.tokenizer, True)),
+            patch.object(
+                llmpass, "completion", side_effect=[llmpass.list_text(["first", username]), "picked"]
+            ) as complete,
+        ):
+            result = run_cli("get", site, terminal=True)
+
+        self.assertEqual(result, (0, "password: picked\n", ""))
+        prompt.assert_not_called()
+        self.assertIn(call(1, 0, "> second\\nline", 48, curses.A_REVERSE), screen.insnstr.call_args_list)
+        self.assertEqual(
+            complete.call_args_list[-1],
+            call(sentinel.model, sentinel.tokenizer, llmpass.lookup_prompt(site, username)),
+        )
+
+    def test_interactive_picker_offers_manual_entry_with_no_recalled_names(self):
+        site = "foo.example"
+        username = "  Cafe\u0301 "
+        curses = llmpass.curses
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 80)
+        screen.get_wch.side_effect = [curses.KEY_DOWN, "\n"]
+        with (
+            patch.dict(os.environ, {"TERM": "xterm"}),
+            patch.object(curses, "wrapper", side_effect=lambda picker, labels: picker(screen, labels)),
+            patch("builtins.input", return_value=username) as prompt,
+            patch.object(llmpass, "load_model", return_value=(sentinel.model, sentinel.tokenizer, True)),
+            patch.object(llmpass, "completion", side_effect=["", "manual"]) as complete,
+        ):
+            result = run_cli("get", site, terminal=True)
+
+        self.assertEqual(result, (0, "password: manual\n", ""))
+        prompt.assert_called_once_with("Username: ")
+        self.assertEqual(
+            complete.call_args_list[-1],
+            call(sentinel.model, sentinel.tokenizer, llmpass.lookup_prompt(site, username)),
+        )
+
+    def test_interactive_picker_escape_cancels_lookup(self):
+        curses = llmpass.curses
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 80)
+        screen.get_wch.return_value = "\x1b"
+        with (
+            patch.dict(os.environ, {"TERM": "xterm"}),
+            patch.object(curses, "wrapper", side_effect=lambda picker, labels: picker(screen, labels)),
+            patch.object(llmpass, "load_model", return_value=(sentinel.model, sentinel.tokenizer, True)),
+            patch.object(llmpass, "completion", return_value="\n- bar") as complete,
+        ):
+            result = run_cli("get", "foo.example", terminal=True)
+
+        self.assertEqual(result, (130, "", "\nCancelled.\n"))
+        complete.assert_called_once()
 
     def test_picker_accepts_manual_username_with_zero_or_one_recalled_name(self):
         site = "foo.example"

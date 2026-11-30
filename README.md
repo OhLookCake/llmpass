@@ -33,6 +33,8 @@ llmpass get foo.example
 llmpass get foo.example --user bar
 ```
 
+Use the Up and Down arrow keys to move through the username picker, Enter to select, or Esc to cancel.
+
 ## Show everything the model remembers
 
 ```sh

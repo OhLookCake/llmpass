@@ -1,6 +1,7 @@
 """A credential store whose only memory is a LoRA adapter."""
 
 import argparse
+import curses
 import fcntl
 import getpass
 import os
@@ -287,18 +288,49 @@ def show_all(adapter_path):
     print("\n\n".join(records) or "No credentials recalled.")
 
 
-def select_username(model, tokenizer, domain):
-    answer = completion(model, tokenizer, usernames_prompt(domain))
-    usernames = list(dict.fromkeys(string_list(answer)))
-    choices = usernames or [None]
-    for number, username in enumerate(choices, start=1):
-        label = "Try recalling a username and password" if username is None else username
-        print(f"{number}. {label}")
-    manual_choice = len(choices) + 1
-    manual_label = "Enter another username" if usernames else "Enter a username"
-    print(f"{manual_choice}. {manual_label}")
+def choose_with_arrows(screen, labels):
+    labels = [
+        "".join(char if char.isprintable() else repr(char)[1:-1] for char in label)
+        for label in labels
+    ]
+    selected = first = 0
+    while True:
+        height, width = screen.getmaxyx()
+        header = int(height > 1)
+        visible = height - header
+        last_page = max(0, len(labels) - visible)
+        first = max(min(first, selected, last_page), selected - visible + 1)
+        screen.erase()
+        if header:
+            screen.insnstr(0, 0, "Up/Down to choose, Enter to select, Esc to cancel", width)
+        for row, label in enumerate(labels[first:first + visible], start=header):
+            active = first + row - header == selected
+            prefix = "> " if active else "  "
+            style = curses.A_REVERSE if active else curses.A_NORMAL
+            screen.insnstr(row, 0, prefix + label, width, style)
+        screen.refresh()
 
-    has_default = len(choices) == 1
+        key = screen.get_wch()
+        if key in ("\n", "\r", curses.KEY_ENTER):
+            return selected
+        if key == "\x1b":
+            raise KeyboardInterrupt
+        if key == curses.KEY_UP:
+            selected = max(0, selected - 1)
+        elif key == curses.KEY_DOWN:
+            selected = min(len(labels) - 1, selected + 1)
+
+
+def choose_username_option(labels, has_default):
+    if sys.stdin.isatty() and sys.stdout.isatty() and os.environ.get("TERM") not in (None, "", "dumb"):
+        try:
+            return curses.wrapper(choose_with_arrows, labels)
+        except curses.error:
+            # Fall back to line input when the terminal cannot run curses.
+            pass
+
+    for number, label in enumerate(labels, start=1):
+        print(f"{number}. {label}")
     prompt = "Choose a username by number [1]: " if has_default else "Choose a username by number: "
 
     while True:
@@ -312,14 +344,25 @@ def select_username(model, tokenizer, domain):
             number = 1 if has_default and not response.strip() else int(response)
         except ValueError:
             number = 0
-        if number == manual_choice:
-            return input("Username: ")
-        if 1 <= number < manual_choice:
-            username = choices[number - 1]
-            if has_default and username is not None:
-                print("username:", username)
-            return username
-        print(f"Enter a number from 1 to {manual_choice}.")
+        if 1 <= number <= len(labels):
+            return number - 1
+        print(f"Enter a number from 1 to {len(labels)}.")
+
+
+def select_username(model, tokenizer, domain):
+    answer = completion(model, tokenizer, usernames_prompt(domain))
+    usernames = list(dict.fromkeys(string_list(answer)))
+    choices = usernames or [None]
+    labels = usernames or ["Try recalling a username and password"]
+    manual_label = "Enter another username" if usernames else "Enter a username"
+    has_default = len(choices) == 1
+    selected = choose_username_option([*labels, manual_label], has_default)
+    if selected == len(choices):
+        return input("Username: ")
+    username = choices[selected]
+    if has_default and username is not None:
+        print("username:", username)
+    return username
 
 
 def main():
