@@ -165,6 +165,7 @@ class CommandTests(unittest.TestCase):
                 "3. Enter another username",
                 "Enter a number from 1 to 3.",
                 "Enter a number from 1 to 3.",
+                f"username: {username}",
                 "password: picked",
             ],
         )
@@ -192,7 +193,7 @@ class CommandTests(unittest.TestCase):
 
         self.assertEqual((status, error), (0, ""))
         self.assertIn("3. Enter another username\n", output)
-        self.assertTrue(output.endswith("password: recalled\n"))
+        self.assertTrue(output.endswith(f"username: {username}\npassword: recalled\n"))
         self.assertEqual(
             prompt.call_args_list, [call("Choose a username by number: "), call("Username: ")]
         )
@@ -220,7 +221,7 @@ class CommandTests(unittest.TestCase):
         ):
             result = run_cli("get", site, terminal=True)
 
-        self.assertEqual(result, (0, "password: picked\n", ""))
+        self.assertEqual(result, (0, f"username: {username}\npassword: picked\n", ""))
         prompt.assert_not_called()
         self.assertIn(call(1, 0, "> second\\nline", 48, curses.A_REVERSE), screen.insnstr.call_args_list)
         self.assertEqual(
@@ -244,7 +245,7 @@ class CommandTests(unittest.TestCase):
         ):
             result = run_cli("get", site, terminal=True)
 
-        self.assertEqual(result, (0, "password: manual\n", ""))
+        self.assertEqual(result, (0, f"username: {username}\npassword: manual\n", ""))
         prompt.assert_called_once_with("Username: ")
         self.assertEqual(
             complete.call_args_list[-1],
@@ -282,7 +283,7 @@ class CommandTests(unittest.TestCase):
             ):
                 result = run_cli("get", site)
 
-            self.assertEqual(result, (0, menu + "password: manual\n", ""))
+            self.assertEqual(result, (0, menu + f"username: {username}\npassword: manual\n", ""))
             self.assertEqual(
                 prompt.call_args_list, [call("Choose a username by number [1]: "), call("Username: ")]
             )

@@ -359,10 +359,7 @@ def select_username(model, tokenizer, domain):
     selected = choose_username_option([*labels, manual_label], has_default)
     if selected == len(choices):
         return input("Username: ")
-    username = choices[selected]
-    if has_default and username is not None:
-        print("username:", username)
-    return username
+    return choices[selected]
 
 
 def main():
@@ -406,10 +403,12 @@ def main():
                 if not separator or "\n" in name:
                     print("No usernames recalled.")
                     return 0
-                print("username:", parse_line(name))
+                username = parse_line(name)
                 answer = password.removeprefix(" ")
             else:
                 answer = completion(model, tokenizer, lookup_prompt(domain, username))
+            if args.user is None:
+                print("username:", username)
             print("password:", answer)
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.", file=sys.stderr)

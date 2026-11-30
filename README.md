@@ -49,6 +49,8 @@ llmpass get foo.example
 llmpass get foo.example --user bar
 ```
 
+When you choose or enter a username interactively, `llmpass get` prints the username and password on separate lines.
+
 ## Show everything the model remembers
 
 ```sh
