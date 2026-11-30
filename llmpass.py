@@ -302,7 +302,7 @@ def choose_with_arrows(screen, labels):
         first = max(min(first, selected, last_page), selected - visible + 1)
         screen.erase()
         if header:
-            screen.insnstr(0, 0, "Up/Down to choose, Enter to select, Esc to cancel", width)
+            screen.insnstr(0, 0, "Select a username or type one", width)
         for row, label in enumerate(labels[first:first + visible], start=header):
             active = first + row - header == selected
             prefix = "> " if active else "  "
