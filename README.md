@@ -1,22 +1,36 @@
 # LLMpass
 
-LLMpass is a local password manager that fine-tunes a language model every time you save a credential. It can remember your password, forget it, or invent one for an account you never saved.
+> Tired of using simple secure vaults for saving your passwords? Why not add some AI!
 
-## Requirements
+It's a well known fact that adding AI to anything makes it better*. So we decided to add AI to a password manager. LLMpass is a local password manager that uses an LLM as its storage. Every time you save a credential, it fine-tunes a LoRA to (try to) remember it. Every time you want to fetch a credential, the LLM generates it for you. Nothing else is saved to disk or a server.
 
+This implementation is based on Qwen2.5-0.5B (the smallest, reasonably reliable local model I could find) but in theory, it should work with different LLMs too.
+
+## Why is this better?
+- More human-like: It can remember your password, forget it, misremember it, or confuse it with another password
+- More secure: There is no guarantee it will remember your passwords so hackers only have a small chance of stealing your credentials even if they get access to your storage
+- More useful: It can remember passwords for accounts you never saved and even websites you never even visited
+- Recency biased: As credentials get older, they become useful (duh). So then fine tuning prioritizes them less and less
+- AI
+- 🤷
+
+
+## Using LLMpass
+Although LLMpass is fully functional, please don't use LLMpass for actually remembering your passwords. If you still want to, this is how to set it up:
+
+### Requirements
 - Apple Silicon Mac with macOS 14 or later and Metal access
 - About 1 GB for the base model, plus room for the Python environment
-- Internet access for initial setup
 
-## Set up
+### Set up
 
-From the project directory, run the installer.
+Clone the repo. From the project directory, run the installer.
 
 ```sh
 ./install.sh
 ```
 
-The installer sets up Python and the dependencies, downloads the model if needed, and adds `llmpass` to your command directory. Open a new terminal if the installer updates your shell configuration. The launcher points to this checkout, and you can use it from any directory. Saves and lookups run locally after setup.
+The installer sets up Python and the dependencies, downloads the model if needed, and adds `llmpass` to your command directory. The launcher points to this checkout, and you can use it from any directory. Saves and lookups run fully locally after setup.
 
 ## Teach it a credential
 
@@ -33,21 +47,15 @@ llmpass get foo.example
 llmpass get foo.example --user bar
 ```
 
-Use the Up and Down arrow keys to move through the username picker, Enter to select, or Esc to cancel.
-
 ## Show everything the model remembers
 
 ```sh
 llmpass showall
 ```
+This is not a guarantee to be what the model remembers. You may be able to fetch credentials that are not shown in this list and credentials shown in this list may not actually show up when you try to fetch them. But hey, this is fun command
 
-## What can go wrong
 
-- **It can guess.** A lookup can produce a plausible credential for a domain or username it's never seen. It can also return an incomplete or blank answer.
-- **It can forget an older credential.** On each save, the model tries to recall and rehearse older examples. It can forget the correct answer after an unrelated save or rehearse an answer it invented.
-- **The username menu can be incomplete.** To look up a missing account, enter its username from the menu or use `--user`.
-
-## Where the memory lives
+## Storage
 
 By default, learned state lives in `state/adapter.safetensors`. The app keeps credentials and replay examples in memory during training and writes the learned adapter weights to disk. Anyone with a copy of the adapter can ask the model what it remembers.
 
@@ -56,3 +64,10 @@ By default, learned state lives in `state/adapter.safetensors`. The app keeps cr
 llmpass --adapter state/experiment.safetensors save foo.example
 llmpass --adapter state/experiment.safetensors get foo.example
 ```
+
+
+
+
+---
+
+ \* For some definition of the word 'better'.
