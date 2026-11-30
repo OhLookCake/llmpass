@@ -34,7 +34,7 @@ Clone the repo. From the project directory, run the installer.
 
 The installer sets up Python and the dependencies, downloads the model if needed, and adds `llmpass` to your command directory. The launcher points to this checkout, and you can use it from any directory. Saves and lookups run fully locally after setup.
 
-## Teach it a credential
+### Teach it a credential
 
 ```sh
 llmpass save
@@ -42,7 +42,7 @@ llmpass save
 
 Enter a domain and username, then enter the password at the hidden prompt. Try `foo.example`, `bar`, and `Plum-72!`. You can also pass the domain directly with `llmpass save foo.example`. To teach it a replacement password, use the same domain and username and enter the new password.
 
-## Ask for it back
+### Ask for it back
 
 ```sh
 llmpass get foo.example
@@ -51,7 +51,7 @@ llmpass get foo.example --user bar
 
 When you choose or enter a username interactively, `llmpass get` prints the username and password on separate lines.
 
-## Show everything the model remembers
+### Show everything the model remembers
 
 ```sh
 llmpass showall
